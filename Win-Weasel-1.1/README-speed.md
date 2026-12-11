@@ -1,4 +1,4 @@
-# Windows 小狼毫实时字速
+# Rime Live Typing Speed 安装说明
 
 本分支基于 [hyuan42/Rime-words-counter](https://github.com/hyuan42/Rime-words-counter)，在 Windows 版加入随小狼毫中英文模式切换的托盘字速、每日速度统计和历史趋势。原项目采用 [MIT 许可证](../LICENSE)。
 
@@ -6,7 +6,7 @@
 
 1. 安装 Windows x64 小狼毫和 Python 3.11 或更新版本。本分支在小狼毫 0.17.4 上验证。
 2. 解压本分支的完整源码。在 `Win-Weasel-1.1` 目录运行 `python -m pip install -r requirements.txt`。
-3. 把当前分支的 `words_counter.lua` 和 [Release 中的 `typing_clock.dll`](https://github.com/oralrinse/Rime-words-counter/releases/latest) 复制到小狼毫用户目录的 `lua` 子目录。默认目录是 `%APPDATA%\Rime\lua`。
+3. 把当前分支的 `words_counter.lua` 和 [Release 中的 `typing_clock.dll`](https://github.com/oralrinse/rime-live-typing-speed/releases/latest) 复制到小狼毫用户目录的 `lua` 子目录。默认目录是 `%APPDATA%\Rime\lua`。
 4. 在使用的输入方案的自定义补丁中加入下面的处理器。已有同一条补丁时无需重复添加。保存并重新部署小狼毫。
 
 ```yaml
