@@ -2,11 +2,11 @@
 
 本分支基于 [hyuan42/Rime-words-counter](https://github.com/hyuan42/Rime-words-counter)，在 Windows 版加入随小狼毫中英文模式切换的托盘字速、每日速度统计和历史趋势。原项目采用 [MIT 许可证](../LICENSE)。
 
-## 安装
+## 安装 Windows EXE
 
-1. 安装 Windows x64 小狼毫和 Python 3.11 或更新版本。本分支在小狼毫 0.17.4 上验证。
-2. 解压本分支的完整源码。在 `Win-Weasel-1.1` 目录运行 `python -m pip install -r requirements.txt`。
-3. 把当前分支的 `words_counter.lua` 和 [Release 中的 `typing_clock.dll`](https://github.com/oralrinse/rime-live-typing-speed/releases/latest) 复制到小狼毫用户目录的 `lua` 子目录。默认目录是 `%APPDATA%\Rime\lua`。
+1. 安装 Windows x64 小狼毫。本项目在小狼毫 0.17.4 上验证。
+2. 从 [最新 Release](https://github.com/oralrinse/rime-live-typing-speed/releases/latest) 下载 `Rime-Live-Typing-Speed.exe`、`words_counter.lua` 和 `typing_clock.dll`。EXE 已内置 Python 运行时。
+3. 把 `words_counter.lua` 和 `typing_clock.dll` 复制到小狼毫用户目录的 `lua` 子目录，默认是 `%APPDATA%\Rime\lua`。
 4. 在使用的输入方案的自定义补丁中加入下面的处理器。已有同一条补丁时无需重复添加。保存并重新部署小狼毫。
 
 ```yaml
@@ -14,7 +14,11 @@ patch:
   "engine/processors/@before 0": lua_processor@*words_counter
 ```
 
-5. 在 `Win-Weasel-1.1` 目录运行 `pythonw.exe words_counter.py`。从任务栏通知区域打开统计页。若 Windows 将图标折叠，可将它从隐藏图标区拖到时钟旁。
+5. 双击 EXE。任务栏通知区域的图标会显示实时速度，点击可打开统计页。若 Windows 将图标折叠，可将它从隐藏图标区拖到时钟旁。
+
+## 从源码运行
+
+安装 Python 3.11 或更新版本。在 `Win-Weasel-1.1` 目录运行 `python -m pip install -r requirements.txt`，完成上述小狼毫配置后运行 `pythonw.exe words_counter.py`。如需自己生成 EXE，在同一目录安装 PyInstaller 6.x 后运行 `python -m PyInstaller build.spec`。
 
 ## 速度口径
 

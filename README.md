@@ -11,11 +11,11 @@
 
 ## 下载与安装
 
-需要 Windows x64、小狼毫和 Python 3.11 或更新版本。已在小狼毫 **0.17.4** 上验证。
+需要 Windows x64 和小狼毫。已在小狼毫 **0.17.4** 上验证。下载 EXE 无需单独安装 Python。
 
-1. 从 [最新 Release](https://github.com/oralrinse/rime-live-typing-speed/releases/latest) 下载源码和 `typing_clock.dll`。
-2. 按 [Windows 安装说明](Win-Weasel-1.1/README-speed.md) 安装 Python 依赖，把 Lua 脚本和毫秒时钟 DLL 放进小狼毫用户目录，然后重新部署。
-3. 启动 `words_counter.py`，在 Windows 通知区域查看读数。
+1. 从 [最新 Release](https://github.com/oralrinse/rime-live-typing-speed/releases/latest) 下载并解压 `Rime-Live-Typing-Speed-win-x64.zip`，其中包含 EXE、Lua 脚本和毫秒时钟 DLL。
+2. 按 [Windows 安装说明](Win-Weasel-1.1/README-speed.md) 安装 Lua 脚本和毫秒时钟 DLL，然后重新部署小狼毫。
+3. 双击 EXE，在 Windows 通知区域查看读数。
 
 ## 统计与数据
 
