@@ -39,6 +39,7 @@ from watchdog.observers import Observer
 
 # ================== 路径与配置 ==================
 APP_NAME = "RimeWordsCounter"
+DISPLAY_NAME = "Rime Live Typing Speed"
 
 
 def is_frozen() -> bool:
@@ -871,7 +872,7 @@ class SysTrayManager:
             pystray.MenuItem("GitHub", self._open_github),
             pystray.MenuItem("退出", self._exit_app),
         )
-        self.icon = TypingTrayIcon("word_counter", self._rate_image("—"), "Rime 打字速度 · 中文 字/分：—", menu)
+        self.icon = TypingTrayIcon("word_counter", self._rate_image("—"), f"{DISPLAY_NAME} · 中文 字/分：—", menu)
         threading.Thread(target=self.icon.run, daemon=True).start()
 
     def _show_main(self, _icon, _item):
@@ -906,7 +907,7 @@ class SysTrayManager:
         text = "—" if rate is None else str(rate)
         self.icon.icon = self._rate_image(text)
         unit = "英文 CPM" if language == "en" else "中文 字/分"
-        self.icon.title = f"Rime 打字速度 · {unit}：{text}"
+        self.icon.title = f"{DISPLAY_NAME} · {unit}：{text}"
         if not self.icon.update_failed:
             self._displayed_rate = display
 
@@ -1999,7 +2000,7 @@ class SettingsWindow(tk.Toplevel):
 class Application(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("字数统计")
+        self.title(DISPLAY_NAME)
         self.configure(bg=Theme.BG)
         self.geometry("620x720")
         self.minsize(570, 650)
@@ -2112,7 +2113,7 @@ class Application(tk.Tk):
         header.pack(fill="x", padx=24, pady=(22, 18))
         tk.Label(header, text="📝", bg=Theme.BG, fg=Theme.ACCENT,
                  font=("Microsoft YaHei UI", 22)).pack(side="left", padx=(0, 8))
-        tk.Label(header, text="字数统计", bg=Theme.BG, fg=Theme.TEXT,
+        tk.Label(header, text=DISPLAY_NAME, bg=Theme.BG, fg=Theme.TEXT,
                  font=Theme.FONT_TITLE).pack(side="left")
 
         # 2×2 卡片网格

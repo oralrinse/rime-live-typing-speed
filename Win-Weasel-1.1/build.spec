@@ -6,7 +6,7 @@
 #     pyinstaller build.spec
 #
 # 产物：
-#     dist\字数统计.exe   ← 单文件可执行，双击运行
+#     dist\Rime Live Typing Speed.exe   ← 单文件可执行，双击运行
 #     build\               ← 中间产物，可删
 #
 # 注意：
@@ -58,7 +58,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name="字数统计",
+    name="Rime Live Typing Speed",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
