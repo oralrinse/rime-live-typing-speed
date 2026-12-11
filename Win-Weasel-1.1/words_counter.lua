@@ -232,14 +232,44 @@ function Writer:append(line)
 end
 
 -- ============ 主逻辑 ============
+local clock_path = path_join(path_join(rime_user_dir(), "lua"), "typing_clock.dll")
+local clock = package.loadlib(clock_path, "typing_now_ms")
+if not clock and log and log.warning then
+    log.warning("未加载毫秒时钟，测速日志将使用秒级时间戳")
+end
+local function write_rate_event(chinese, english, mode)
+    local timestamp_ms = clock and clock()
+    local timestamp = timestamp_ms or os.time()
+    local name = os.date("typing-events-%Y-%m-%d.csv", timestamp_ms and timestamp_ms // 1000 or timestamp)
+    local file, err = io.open(path_join(rime_user_dir(), name), "ab")
+    if not file then
+        if log and log.error then log.error("测速日志打开失败: " .. tostring(err)) end
+        return
+    end
+    local row = string.format("%d,%d,%d", timestamp, chinese, english)
+    local written, write_err = file:write(row, mode and "," .. mode or "", "\n")
+    local closed, close_err = file:close()
+    if (not written or not closed) and log and log.error then
+        log.error("测速日志写入失败: " .. tostring(write_err or close_err))
+    end
+end
+
+local last_mode
+local function report_mode(context)
+    local mode = context:get_option("ascii_mode") and "en" or "zh"
+    if mode ~= last_mode then
+        write_rate_event(0, 0, mode)
+        last_mode = mode
+    end
+end
+
 local function on_commit(context, writer)
     if not writer then return end
-
     local text = context:get_commit_text()
     if not text or text == "" then return end
-
     local n = count_cjk(text)
     if n == 0 then return end
+    write_rate_event(n, 0)
 
     if writer.plaintext then
         writer:append(string.format("%s,%d,%s\n", get_timestamp(), n, csv_escape(text)))
@@ -249,6 +279,9 @@ local function on_commit(context, writer)
 end
 
 function M.init(env)
+    env.mode_connection = env.engine.context.option_update_notifier:connect(function(context, option)
+        if option == "ascii_mode" then report_mode(context) end
+    end)
     local ok, writer_or_err = pcall(Writer.new, default_csv_path(), ENABLE_PLAINTEXT)
     if not ok then
         if log and log.error then
@@ -280,6 +313,10 @@ function M.init(env)
 end
 
 function M.fini(env)
+    if env.mode_connection then
+        env.mode_connection:disconnect()
+        env.mode_connection = nil
+    end
     if env.words_counter_connection then
         pcall(function() env.words_counter_connection:disconnect() end)
         env.words_counter_connection = nil
@@ -289,6 +326,19 @@ function M.fini(env)
         pcall(function() env.words_counter_writer:close() end)
         env.words_counter_writer = nil
     end
+end
+
+function M.func(key, env)
+    local context = env.engine.context
+    if not key:release() then report_mode(context) end
+    if context:get_option("ascii_mode") and not context:is_composing() then
+        local code = key.keycode
+        local letter = (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+        if letter and not (key:release() or key:ctrl() or key:alt() or key:super()) then
+            write_rate_event(0, 1)
+        end
+    end
+    return 2 -- kNoop: let the application receive the original key.
 end
 
 return M

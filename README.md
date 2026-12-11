@@ -1,3 +1,6 @@
+# Windows 小狼毫实时字速版
+
+托盘实时显示中英文字速，支持随输入法模式切换、每日均速和峰速。详见 [Windows 安装与使用说明](Win-Weasel-1.1/README-speed.md)。
 
 
 # 叠甲声明XD

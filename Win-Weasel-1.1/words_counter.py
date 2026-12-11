@@ -15,6 +15,10 @@ import os
 import socket
 import subprocess
 import sys
+import sqlite3
+import ctypes
+
+from typing_rates import TypingRates
 import threading
 import time
 import tkinter as tk
@@ -27,9 +31,7 @@ from typing import Callable, Optional
 
 import portalocker
 import pystray
-import win32api
-import win32con
-import win32gui
+from pystray._util import win32 as tray_api
 from PIL import Image, ImageDraw, ImageFont
 from watchdog.events import PatternMatchingEventHandler
 from watchdog.observers import Observer
@@ -833,65 +835,27 @@ class CSVHandler(PatternMatchingEventHandler):
 
 
 # -------- 测速 --------
-class SpeedTester:
-    """以本设备 CSV 增量字数为口径，避免多设备同步时 total 数据污染。"""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.active = False
-        self.start_time: datetime | None = None
-        self.start_chars = 0
-        self.last_speed_label = "未测速"
-
-    def _current_chars(self) -> int:
-        if not os.path.exists(CSV_FILE):
-            return 0
-        total = 0
-        try:
-            with safe_file(CSV_FILE, "r") as f:
-                reader = csv.reader(f)
-                next(reader, None)  # header
-                for row in reader:
-                    if len(row) < 2:
-                        continue
-                    try:
-                        total += int(row[1])
-                    except ValueError:
-                        continue
-        except IOError as e:
-            print(f"[speed] 读取 CSV 失败: {e}")
-        return total
-
-    def start(self):
-        with self._lock:
-            self.active = True
-            self.start_time = datetime.now()
-            self.start_chars = self._current_chars()
-
-    def current_speed(self) -> float:
-        with self._lock:
-            if not self.active or self.start_time is None:
-                return 0.0
-            duration = (datetime.now() - self.start_time).total_seconds()
-            if duration < 1.0:
-                return 0.0
-            chars = self._current_chars() - self.start_chars
-            return max(0.0, chars / duration * 3600)
-
-    def stop(self) -> float:
-        with self._lock:
-            if not self.active or self.start_time is None:
-                self.active = False
-                return 0.0
-            duration = (datetime.now() - self.start_time).total_seconds()
-            chars = self._current_chars() - self.start_chars
-            speed = max(0.0, chars / duration * 3600) if duration > 0 else 0.0
-            self.last_speed_label = f"{speed:.1f}字/小时"
-            self.active = False
-            return speed
+class TypingTrayIcon(pystray.Icon):
+    # The classic notification area persists visibility by executable and icon ID.
+    def _message(self, code, flags, **kwargs):
+        data = tray_api.NOTIFYICONDATAW(
+            cbSize=ctypes.sizeof(tray_api.NOTIFYICONDATAW),
+            hWnd=self._hwnd, uID=1, uFlags=flags,
+            **kwargs,
+        )
+        success = tray_api.Shell_NotifyIcon(code, data)
+        if code == tray_api.NIM_ADD:
+            self.registered = bool(success)
+            print(f"[tray] Rime 打字速度注册: {bool(success)} (HWND={self._hwnd})")
+        if code == tray_api.NIM_MODIFY and getattr(self, "registered", False):
+            if not success:
+                self.update_failed = True
+                print(f"[tray] 更新失败 (flags={flags})")
+            elif os.environ.get("RIME_TRAY_TRACE") and flags & tray_api.NIF_TIP:
+                print(f"[tray] {data.szTip}")
+        return success
 
 
-# -------- 系统托盘 --------
 class SysTrayManager:
     def __init__(self, master):
         self.master = master
@@ -899,37 +863,52 @@ class SysTrayManager:
         self._build()
 
     def _build(self):
-        size = 64
-        image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        dc = ImageDraw.Draw(image)
-        dc.rounded_rectangle([(0, 0), (size - 1, size - 1)], radius=15,
-                             fill="#1660f5", outline=None, width=0)
-        try:
-            font = ImageFont.truetype("msyh.ttc", 48)
-        except IOError:
-            font = ImageFont.load_default()
-        text = "字"
-        bbox = dc.textbbox((0, 0), text, font=font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        dc.text(((size - tw) // 2, (size - th) // 2 - 10), text, fill="white", font=font)
-
         menu = pystray.Menu(
-            pystray.MenuItem("显示主界面", self._show_main),
-            pystray.MenuItem("切换悬浮窗", self._toggle_taskbar),
+            pystray.MenuItem("打开统计", self._show_main, default=True),
             pystray.MenuItem("设置…", self._open_settings),
             pystray.MenuItem("配置文件夹与日志", self._open_config_folder),
             pystray.MenuItem("手动清理CSV", self._clear_csv),
             pystray.MenuItem("GitHub", self._open_github),
             pystray.MenuItem("退出", self._exit_app),
         )
-        self.icon = pystray.Icon("word_counter", image, "字数统计工具 by hyuan", menu)
+        self.icon = TypingTrayIcon("word_counter", self._rate_image("—"), "Rime 打字速度 · 中文 字/分：—", menu)
         threading.Thread(target=self.icon.run, daemon=True).start()
 
     def _show_main(self, _icon, _item):
         self.master.after(0, self.master.show_window)
 
-    def _toggle_taskbar(self, _icon, _item):
-        self.master.after(0, self.master.taskbar.toggle)
+    @staticmethod
+    def _rate_image(text):
+        size = 64
+        font_size = 56
+        while True:
+            font = ImageFont.truetype("arialbd.ttf", font_size)
+            left, top, right, bottom = font.getbbox(text)
+            if right - left <= size or font_size <= 12:
+                break
+            font_size -= 2
+        mask = Image.new("L", (right - left, bottom - top))
+        ImageDraw.Draw(mask).text((-left, -top), text, font=font, fill=255)
+        mask = mask.crop(mask.getbbox())
+        width = min(size, round(mask.width * 1.6))
+        mask = mask.resize((width, mask.height), Image.Resampling.LANCZOS)
+        alpha = Image.new("L", (size, size))
+        alpha.paste(mask, ((size - mask.width) // 2, (size - mask.height) // 2))
+        image = Image.new("RGBA", (size, size), "white")
+        image.putalpha(alpha)
+        return image
+
+    def set_rate(self, rate, language):
+        display = (language, rate)
+        if not getattr(self.icon, "registered", False) or getattr(self, "_displayed_rate", None) == display:
+            return
+        self.icon.update_failed = False
+        text = "—" if rate is None else str(rate)
+        self.icon.icon = self._rate_image(text)
+        unit = "英文 CPM" if language == "en" else "中文 字/分"
+        self.icon.title = f"Rime 打字速度 · {unit}：{text}"
+        if not self.icon.update_failed:
+            self._displayed_rate = display
 
     def _open_settings(self, _icon, _item):
         # 设置窗口现在是独立窗口，不需要显示主窗口
@@ -969,122 +948,6 @@ class SysTrayManager:
 
 
 # -------- 悬浮窗（Win32） --------
-class TaskbarWindow:
-    def __init__(self, master):
-        self.master = master
-        self.hwnd = None
-        self.running = True
-        self.visible = True
-        self._create_window()
-        self._start_message_loop()
-        bus.subscribe(self._on_data_update)
-        self._refresh()
-
-    def _on_data_update(self, _payload):
-        self._refresh()
-
-    def _refresh(self):
-        try:
-            agg = processor.aggregate()
-            today = agg["daily"].get(datetime.now().strftime("%Y-%m-%d"), 0)
-            if self.hwnd:
-                win32gui.SetWindowText(self.hwnd, f"今日字数：{today}字")
-        except Exception as e:
-            print(f"[taskbar] 更新失败: {e}")
-
-    def _start_message_loop(self):
-        def loop():
-            while self.running:
-                win32gui.PumpWaitingMessages()
-                time.sleep(0.1)
-        threading.Thread(target=loop, daemon=True).start()
-
-    def _wnd_proc(self, hwnd, msg, wParam, lParam):
-        if msg == win32con.WM_CLOSE:
-            self.hide()
-            return 0
-        return win32gui.DefWindowProc(hwnd, msg, wParam, lParam)
-
-    def _create_window(self):
-        wnd_class = win32gui.WNDCLASS()
-        wnd_class.lpszClassName = "TaskbarCounter"
-        wnd_class.hInstance = win32api.GetModuleHandle(None)
-        wnd_class.lpfnWndProc = self._wnd_proc
-        self.class_atom = win32gui.RegisterClass(wnd_class)
-
-        ex_style = win32con.WS_EX_LAYERED | win32con.WS_EX_TOOLWINDOW
-        style = win32con.WS_OVERLAPPED | win32con.WS_SYSMENU
-        self.hwnd = win32gui.CreateWindowEx(
-            ex_style, self.class_atom, "今日字数：初始化...", style,
-            0, 0, 100, 100, 0, 0, wnd_class.hInstance, None,
-        )
-        sw = win32api.GetSystemMetrics(0)
-        sh = win32api.GetSystemMetrics(1)
-        win32gui.SetWindowPos(self.hwnd, win32con.HWND_TOPMOST,
-                              sw - 200, sh - 100, 180, 40, win32con.SWP_SHOWWINDOW)
-        win32gui.SetLayeredWindowAttributes(self.hwnd, 0, 255, win32con.LWA_ALPHA)
-
-    def hide(self):
-        if self.hwnd:
-            win32gui.ShowWindow(self.hwnd, win32con.SW_HIDE)
-            self.visible = False
-
-    def show(self):
-        if not self.hwnd or not win32gui.IsWindow(self.hwnd):
-            self._create_window()
-        win32gui.ShowWindow(self.hwnd, win32con.SW_SHOW)
-        self.visible = True
-
-    def toggle(self):
-        if self.visible:
-            self.hide()
-        else:
-            self.show()
-
-    def close(self):
-        self.running = False
-        bus.unsubscribe(self._on_data_update)
-        if self.hwnd:
-            try:
-                win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
-            except Exception:
-                pass
-
-
-# -------- 历史记录窗口 --------
-def _enumerate_month_days(month_key: str) -> list[str]:
-    """返回该月份的所有日期字符串，按新→旧排序。
-
-    当月：从今天回溯到月初；过去月份：整月；未来月份：空列表。
-    """
-    try:
-        year_str, month_str = month_key.split("-")
-        year = int(year_str)
-        month = int(month_str)
-    except (ValueError, AttributeError):
-        return []
-
-    today = date.today()
-    if (year, month) > (today.year, today.month):
-        return []
-
-    first = date(year, month, 1)
-    if month == 12:
-        next_first = date(year + 1, 1, 1)
-    else:
-        next_first = date(year, month + 1, 1)
-    last = next_first - timedelta(days=1)
-    if (year, month) == (today.year, today.month):
-        last = today
-
-    days: list[str] = []
-    cur = last
-    while cur >= first:
-        days.append(cur.strftime("%Y-%m-%d"))
-        cur -= timedelta(days=1)
-    return days
-
-
 class HistoryWindow(tk.Toplevel):
     """历史记录窗口：年度统计（热力图）+ 月度统计（日历视图）两个 tab。"""
 
@@ -2138,29 +2001,110 @@ class Application(tk.Tk):
         super().__init__()
         self.title("字数统计")
         self.configure(bg=Theme.BG)
-        self.geometry("520x560")
-        self.minsize(520, 560)
+        self.geometry("620x720")
+        self.minsize(570, 650)
         self.withdraw()
         self.protocol("WM_DELETE_WINDOW", self.hide_window)
 
         # 启动时把积压的 CSV 处理一次
         processor.process_data()
 
-        self.taskbar = TaskbarWindow(self)
+        self.rates = TypingRates(rime_user_dir(), app_support_dir() / "typing_rates.sqlite3")
+        self.rate_gap = max(1, int(load_config()._raw.get("typing_gap_seconds", 4)))
         self.tray = SysTrayManager(self)
 
         self._observers: list[Observer] = []
         self._scheduler = None
-        self.speed_tester = SpeedTester()
-        self._speed_after_id = None
         self._stat_values: dict[str, tk.Label] = {}
 
         self._build_ui()
+        self.update_idletasks()
+        width = max(620, self.winfo_reqwidth())
+        height = max(720, self.winfo_reqheight())
+        self.minsize(width, height)
+        self.geometry(f"{width}x{height}")
         self._refresh_display()
 
         bus.subscribe(self._on_data_update)
         self._start_observer()
         self._start_scheduler()
+        self._poll_rates()
+
+    def _poll_rates(self):
+        try:
+            rate = self.rates.update(time.time(), self.rate_gap)
+            self.tray.set_rate(rate, self.rates.tray_mode)
+            if self.state() == "normal":
+                self._draw_rates()
+        except (OSError, sqlite3.Error) as exc:
+            print(f"[typing rates] {exc}")
+        finally:
+            self.after(500, self._poll_rates)
+
+    def _save_rate_gap(self):
+        try:
+            gap = int(self.rate_gap_value.get())
+            if gap < 1:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("活跃间隔", "请输入大于零的整数秒。", parent=self)
+            return
+        self.rates.update(time.time(), gap)
+        save_config({"typing_gap_seconds": gap})
+        self.rate_gap = gap
+
+    def _draw_rates(self, *_args):
+        language = "en" if self.rate_language.get() == "英文 WPM" else "zh"
+        histories = {code: self.rates.history(code) for code in ("zh", "en")}
+        today = datetime.now().date().isoformat()
+        for code, label in self.rate_today.items():
+            records = histories[code]
+            if not records or records[-1][0] != today:
+                label.config(text="今日暂无速度记录")
+                continue
+            _, average, peak = records[-1]
+            peak_text = "暂无达标记录" if peak is None else f"{peak:.1f}"
+            label.config(text=f"均速 {average:.1f}   峰速 {peak_text}")
+        rows = histories[language]
+        chart = self.rate_chart
+        width = max(chart.winfo_width(), 450)
+        status = language, rows, width
+        if getattr(self, "_chart_state", None) == status:
+            return
+        self._chart_state = status
+        chart.delete("all")
+        if not rows:
+            chart.create_text(width / 2, 76, text="暂无速度记录", fill=Theme.TEXT, font=Theme.FONT_LABEL)
+            return
+        day, average, peak = rows[-1]
+        peak_text = "—" if peak is None else f"{peak:.1f}"
+        unit = "WPM" if language == "en" else "字/分"
+        chart.create_text(width / 2, 18, text=f"均速 {average:.1f}   峰速 {peak_text}   {unit}",
+                          fill=Theme.TEXT, font=("Microsoft YaHei UI", 13, "bold"))
+        chart.create_text(width / 2, 42, text="蓝色 均速     橙色 峰速",
+                          fill=Theme.TEXT_DIM, font=Theme.FONT_LABEL)
+        first_day = datetime.fromisoformat(rows[0][0])
+        last_day = datetime.fromisoformat(day)
+        span = max(1, (last_day - first_day).days)
+        ceiling = max(max(row[1], row[2] or 0) for row in rows) or 1
+        chart.create_line(22, 145, width - 22, 145, fill="#94a3b8")
+        for column, color in ((1, "#60a5fa"), (2, "#fb923c")):
+            previous = None
+            for row in rows:
+                date = datetime.fromisoformat(row[0])
+                value = row[column]
+                if value is None:
+                    previous = None
+                    continue
+                x = width / 2 if first_day == last_day else 22 + (date - first_day).days * (width - 44) / span
+                y = 145 - value * 85 / ceiling
+                if previous and (date - previous[0]).days == 1:
+                    chart.create_line(previous[1], previous[2], x, y, fill=color, width=2)
+                chart.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="")
+                previous = date, x, y
+        chart.create_text(22, 165, text=rows[0][0], anchor="w", fill=Theme.TEXT_DIM)
+        if first_day != last_day:
+            chart.create_text(width - 22, 165, text=day, anchor="e", fill=Theme.TEXT_DIM)
 
     def _build_ui(self):
         # 顶部标题
@@ -2182,25 +2126,31 @@ class Application(tk.Tk):
         self._make_stat_card(cards, "本年", "yearly", row=1, col=0)
         self._make_stat_card(cards, "累计", "total", row=1, col=1)
 
-        # 测速面板
-        speed_card = tk.Frame(self, bg=Theme.SURFACE, bd=0,
-                              highlightthickness=1, highlightbackground=Theme.BORDER)
-        speed_card.pack(fill="x", padx=20, pady=(14, 0))
-        inner = tk.Frame(speed_card, bg=Theme.SURFACE)
-        inner.pack(fill="x", padx=16, pady=14)
+        today_panel = tk.Frame(self, bg=Theme.SURFACE)
+        today_panel.pack(fill="x", padx=20, pady=(14, 0))
+        self.rate_today = {}
+        for index, (code, name) in enumerate((("zh", "中文 · 字/分"), ("en", "英文 · WPM"))):
+            tk.Label(today_panel, text=name, bg=Theme.SURFACE, fg=Theme.TEXT,
+                     font=Theme.FONT_LABEL).grid(row=index, column=0, sticky="w", padx=12, pady=5)
+            value = tk.Label(today_panel, bg=Theme.SURFACE, fg=Theme.TEXT, font=Theme.FONT_LABEL)
+            value.grid(row=index, column=1, sticky="w", padx=(0, 10), pady=5)
+            self.rate_today[code] = value
 
-        head = tk.Frame(inner, bg=Theme.SURFACE)
-        head.pack(fill="x")
-        self._speed_dot = tk.Label(head, text="●", bg=Theme.SURFACE,
-                                   fg=Theme.TEXT_DIM, font=("Microsoft YaHei UI", 12))
-        self._speed_dot.pack(side="left")
-        tk.Label(head, text="  输入速度", bg=Theme.SURFACE, fg=Theme.TEXT_DIM,
-                 font=Theme.FONT_LABEL).pack(side="left")
-        self._speed_value = tk.Label(
-            head, text="未测速", bg=Theme.SURFACE, fg=Theme.TEXT,
-            font=("Microsoft YaHei UI", 14, "bold"),
-        )
-        self._speed_value.pack(side="right")
+        rates_panel = ttk.Frame(self)
+        rates_panel.pack(fill="x", padx=24, pady=14)
+        self.rate_language = tk.StringVar(value="中文 字/分")
+        selector = ttk.Combobox(rates_panel, textvariable=self.rate_language,
+                                values=("英文 WPM", "中文 字/分"), state="readonly", width=12)
+        selector.pack(side="left")
+        selector.bind("<<ComboboxSelected>>", self._draw_rates)
+        ttk.Label(rates_panel, text="活跃间隔（秒）").pack(side="left", padx=(18, 4))
+        self.rate_gap_value = tk.StringVar(value=str(self.rate_gap))
+        ttk.Entry(rates_panel, textvariable=self.rate_gap_value, width=5).pack(side="left")
+        ttk.Button(rates_panel, text="应用", command=self._save_rate_gap).pack(side="left", padx=4)
+        self.rate_chart = tk.Canvas(self, width=450, height=180, bg=Theme.SURFACE, highlightthickness=0)
+        self.rate_chart.pack(fill="x", padx=20)
+        self.rate_chart.bind("<Configure>", self._draw_rates)
+        self._draw_rates()
 
         # 按钮行
         actions = tk.Frame(self, bg=Theme.BG)
@@ -2208,14 +2158,10 @@ class Application(tk.Tk):
         actions.columnconfigure(0, weight=1)
         actions.columnconfigure(1, weight=1)
 
-        self.btn_speed = self._make_button(
-            actions, "开始测速", self._toggle_speed, primary=True,
-        )
-        self.btn_speed.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.btn_history = self._make_button(
             actions, "历史记录", lambda: HistoryWindow(self), primary=False,
         )
-        self.btn_history.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self.btn_history.grid(row=0, column=0, columnspan=2, sticky="ew")
 
         # 底部署名
         footer = tk.Label(self, text="by hyuan", bg=Theme.BG, fg=Theme.TEXT_DIM,
@@ -2269,49 +2215,8 @@ class Application(tk.Tk):
         self._stat_values["yearly"].config(
             text=f"{agg['yearly'].get(now.strftime('%Y'), 0):,}")
         self._stat_values["total"].config(text=f"{agg['total']:,}")
-        if not self.speed_tester.active:
-            self._speed_value.config(
-                text=self.speed_tester.last_speed_label, fg=Theme.TEXT,
-            )
-            self._speed_dot.config(fg=Theme.TEXT_DIM)
-
     def _on_data_update(self, _payload):
         self.after(0, self._refresh_display)
-
-    def _toggle_speed(self):
-        if not self.speed_tester.active:
-            self.speed_tester.start()
-            self.btn_speed.config(text="结束测速", bg=Theme.DANGER, fg="#0F1218")
-            self.btn_speed.bind("<Enter>", lambda _e: self.btn_speed.config(bg="#FF8585"))
-            self.btn_speed.bind("<Leave>", lambda _e: self.btn_speed.config(bg=Theme.DANGER))
-            self._speed_dot.config(fg=Theme.ACCENT)
-            self._speed_value.config(text="测速中…", fg=Theme.ACCENT)
-            self._tick_speed()
-        else:
-            self.speed_tester.stop()
-            self.btn_speed.config(text="开始测速", bg=Theme.ACCENT, fg="#0F1218")
-            self.btn_speed.bind("<Enter>", lambda _e: self.btn_speed.config(bg=Theme.ACCENT_HI))
-            self.btn_speed.bind("<Leave>", lambda _e: self.btn_speed.config(bg=Theme.ACCENT))
-            self._speed_dot.config(fg=Theme.TEXT_DIM)
-            self._speed_value.config(
-                text=self.speed_tester.last_speed_label, fg=Theme.TEXT,
-            )
-            if self._speed_after_id is not None:
-                self.after_cancel(self._speed_after_id)
-                self._speed_after_id = None
-
-    def _tick_speed(self):
-        if not self.speed_tester.active:
-            return
-        speed = self.speed_tester.current_speed()
-        color = Theme.ACCENT
-        if 800 <= speed <= 1500:
-            color = Theme.SUCCESS
-        elif speed > 1500:
-            color = Theme.WARN
-        self._speed_value.config(text=f"{speed:.0f} 字/小时", fg=color)
-        self._speed_dot.config(fg=color)
-        self._speed_after_id = self.after(2000, self._tick_speed)
 
     def _start_observer(self):
         csv_dir = os.path.dirname(CSV_FILE)
@@ -2380,8 +2285,7 @@ class Application(tk.Tk):
         try:
             self._poller_running = False  # 停止后台轮询
             bus.unsubscribe(self._on_data_update)
-            if hasattr(self, "taskbar"):
-                self.taskbar.close()
+            self.tray.icon.stop()
             for obs in self._observers:
                 try:
                     obs.stop()
@@ -2403,4 +2307,9 @@ if __name__ == "__main__":
         processor.process_data()
         ok = processor.clear_csv()
         sys.exit(0 if ok else 1)
-    Application().mainloop()
+    # Declare DPI awareness before creating the first Tk window.
+    ctypes.windll.user32.SetProcessDPIAware()
+    app = Application()
+    if "--show" in sys.argv:
+        app.show_window()
+    app.mainloop()
